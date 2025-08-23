@@ -204,6 +204,8 @@ final class ProcessController
         $dbHttpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
         curl_close($ch);
 
+        $this->deleteFolder($root_path . '/storage/projects/' . $projectId);
+
         if ($dbHttpCode >= 200 && $dbHttpCode < 300) {
             Response::json([
                 "status" => "ok",
@@ -220,7 +222,6 @@ final class ProcessController
         }
 
 
-        $this->deleteFolder($root_path . '/storage/projects/' . $projectId);
 
 
         Response::json([
