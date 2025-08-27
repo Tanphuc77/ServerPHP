@@ -37,30 +37,32 @@ final class ProcessController
 
     public function process(): void
     {
-
-        if (!isset($_FILES['file'])) {
+        if (empty($_FILES['file']['tmp_name'])) {
             Response::json(['error' => 'Missing file (field name: file)'], 400);
         }
 
         $storage = getenv('STORAGE_PATH') ?: 'storage';
         $projectId = date('Ymd-His') . '-' . bin2hex(random_bytes(3));
-        $root_path = realpath(__DIR__ . '/../../');
+        $rootPath = realpath(__DIR__ . '/../../');
+        $projectPath = "$rootPath/$storage/projects/$projectId";
 
-        //////
-        $projectPath = __DIR__ . '/../../' . $storage . '/projects/' . $projectId;
-
-        $speechPath = $projectPath . '/speech';
+        $speechPath = "$projectPath/speech";
+        $outputPath = "$projectPath/final-output";
 
 
-        $outputPath = $projectPath . '/final-output';
-        @mkdir($speechPath, 0777, true);
-        @mkdir($outputPath, 0777, true);
+        foreach ([$speechPath, $outputPath] as $dir) {
+            if (!is_dir($dir) && !mkdir($dir, 0777, true) && !is_dir($dir)) {
+                Response::json(['error' => "Failed to create directory: $dir"], 500);
+            }
+        }
+
 
         $uploadedTmp = $_FILES['file']['tmp_name'];
-        $excelPath = $projectPath . '/source.xlsx';
+        $excelPath = "$projectPath/source.xlsx";
         if (!move_uploaded_file($uploadedTmp, $excelPath)) {
             Response::json(['error' => 'Failed to store uploaded file'], 500);
         }
+
 
         $excel = new ExcelService();
         $df = $excel->read($excelPath);
@@ -68,38 +70,50 @@ final class ProcessController
             Response::json(['error' => 'Failed to read Excel'], 400);
         }
 
+        $columns = $df['columns'];
+        $rows = $df['rows'];
+        // $excluded = ['1', '14'];
+        $excluded = [];
+
+
+        $requested = isset($_POST['columns'])
+            ? array_filter(array_map('trim', explode(',', (string) $_POST['columns'])))
+            : [];
+
+        $available = $requested
+            ? array_values(array_filter($requested, fn($c) => in_array($c, $columns, true) && !in_array($c, $excluded, true)))
+            : array_values(array_filter($columns, fn($c) => !in_array($c, $excluded, true)));
+
+
         $voiceId = getenv('VOICE_ID') ?: 'GUDYcgRAONiI1nXDcNQQ';
         $modelId = getenv('MODEL_ID') ?: 'eleven_multilingual_v2';
         $tts = new TTSService();
 
-        $columns = $df['columns'];
-        $rows = $df['rows'];
-        $excluded = ['1', '14'];
-
-
-        $requested = isset($_POST['columns']) ? array_filter(array_map('trim', explode(',', (string) $_POST['columns']))) : [];
-        if ($requested) {
-            $available = array_values(array_filter($requested, fn($c) => in_array($c, $columns, true) && !in_array($c, $excluded, true)));
-        } else {
-            $available = array_values(array_filter($columns, fn($c) => !in_array($c, $excluded, true)));
-        }
-
-
         $remaining = $tts->getRemainingCredits();
         $estimate = 0;
         $toProcess = [];
+
         foreach ($available as $colName) {
-            $outFile = $speechPath . '/column_' . $colName . '.mp3';
+            $outFile = "$speechPath/column_$colName.mp3";
             if (is_file($outFile)) {
                 continue;
             }
-            $text = $excel->prepareText($rows, $columns, $colName, 4);
-            if ($text === null) {
+            $text = $excel->prepareText($rows, $columns, $colName, 5);
+            if ($text === null || trim($text) === '') {
                 continue;
             }
-            $estimate += strlen($text);
+
+            $estimate += mb_strlen($text, 'UTF-8');
             $toProcess[] = [$colName, $text, $outFile];
         }
+
+        Response::json([
+            'error' => 'quota_exceeded_predicted',
+            'message' => 'Estimated characters exceed remaining credits',
+            'remaining' => $remaining,
+            'estimated' => $estimate,
+            'hint' => 'Reduce selected columns or upgrade quota',
+        ], 402);
 
         if ($remaining !== null && $estimate > $remaining) {
             Response::json([
@@ -112,28 +126,60 @@ final class ProcessController
         }
 
 
+        $batchSize = 2;
+        $chunks = array_chunk($toProcess, $batchSize);
 
-        //////
-        foreach ($toProcess as [$colName, $text, $outFile]) {
-            $tts->synthesizeToFile($voiceId, $modelId, $text, $outFile);
+        ini_set('max_execution_time', 300);
+        set_time_limit(300);
+
+        foreach ($chunks as $batch) {
+            $mh = curl_multi_init();
+            $handles = [];
+
+            foreach ($batch as [$colName, $text, $outFile]) {
+                $ch = $tts->buildCurlHandle($voiceId, $modelId, $text);
+                $fp = fopen($outFile, 'w');
+                curl_setopt($ch, CURLOPT_FILE, $fp);
+                curl_setopt($ch, CURLOPT_PRIVATE, $outFile);
+                $handles[] = [$ch, $fp];
+                curl_multi_add_handle($mh, $ch);
+            }
+
+            $running = null;
+            do {
+                curl_multi_exec($mh, $running);
+                if ($running) {
+                    curl_multi_select($mh);
+                }
+            } while ($running > 0);
+
+            foreach ($handles as [$ch, $fp]) {
+                curl_multi_remove_handle($mh, $ch);
+                curl_close($ch);
+                fclose($fp);
+            }
+            curl_multi_close($mh);
         }
 
 
-
+        set_time_limit(300);
         $audio = new AudioService();
-
         $result = $audio->stitch(
-            $projectId . "/speech/",
-            $projectId,
+            $projectId . '/speech',
+            $projectId . '/final-output',
             [
-                'voice_speed' => (float) (getenv('VOICE_SPEED') ?: '0.9'),
-                'bg_volume' => (float) (getenv('BG_VOLUME') ?: '0.3'),
-                'fade_duration' => (float) (getenv('FADE_DURATION') ?: '3'),
-                'bell_volume' => (float) (getenv('BELL_VOLUME') ?: '0.6'),
-                'pause_before_bell' => (float) (getenv('PAUSE_BEFORE_BELL') ?: '2'),
-                'pause_after_bell' => (float) (getenv('PAUSE_AFTER_BELL') ?: '2'),
+                'voice_speed' => 0.9,
+                'fade_duration' => 3.0,
+                'bell_volume' => 0.6,
+                'pause_before_bell' => 2.0,
+                'pause_after_bell' => 2.0,
             ]
         );
+
+        $finalFile = $result['voice'] ?? null;
+        if (!$finalFile || !is_file($finalFile)) {
+            Response::json(['error' => 'Failed to stitch final audio'], 500);
+        }
 
         $SUPABASE_URL = $_ENV['SUPABASE_URL'];
         $SUPABASE_KEY = $_ENV['SUPABASE_KEY'];
@@ -169,7 +215,6 @@ final class ProcessController
             ];
         }
 
-        // Upload voice
         $voiceUpload = uploadToSupabase($BUCKET, $fileName, $fileData, $SUPABASE_URL, $SUPABASE_KEY);
         if (!$voiceUpload['success']) {
             Response::json([
@@ -204,8 +249,7 @@ final class ProcessController
         $dbHttpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
         curl_close($ch);
 
-        $this->deleteFolder($root_path . '/storage/projects/' . $projectId);
-
+        $this->deleteFolder($rootPath . '/storage/projects/' . $projectId);
         if ($dbHttpCode >= 200 && $dbHttpCode < 300) {
             Response::json([
                 "status" => "ok",
@@ -220,9 +264,6 @@ final class ProcessController
                 "response" => json_decode($dbResponse, true)
             ], 500);
         }
-
-
-
 
         Response::json([
             'project_id' => $projectId,

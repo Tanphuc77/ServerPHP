@@ -11,6 +11,11 @@ final class TTSService
     private Client $http;
     private string $apiKey;
 
+
+
+
+
+
     public function __construct()
     {
         $this->http = new Client([
@@ -30,23 +35,65 @@ final class TTSService
         }
     }
 
+
+    public function buildCurlHandle($voiceId, $modelId, $text)
+    {
+        $url = "https://api.elevenlabs.io/v1/text-to-speech/$voiceId/stream";
+
+        $payload = json_encode([
+            "model_id" => $modelId,
+            "text" => $text,
+            "output_format" => "mp3_44100_192", // format rõ ràng
+        ], JSON_UNESCAPED_UNICODE);
+
+        $apiKey = $this->apiKey;
+        if (!$apiKey) {
+            throw new \RuntimeException("Không tìm thấy API Key trong ENV");
+        }
+
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_POST => true,
+            CURLOPT_HTTPHEADER => [
+                "Accept: audio/mpeg",
+                "Content-Type: application/json",
+                "xi-api-key: $apiKey",
+            ],
+            CURLOPT_POSTFIELDS => $payload,
+        ]);
+
+        return $ch;
+    }
+
+
+
     public function getRemainingCredits(): ?int
     {
         try {
-            $resp = $this->http->get('v1/user', [
+            $resp = $this->http->get('https://api.elevenlabs.io/v1/user', [
                 'headers' => [
                     'xi-api-key' => $this->apiKey,
                     'Accept' => 'application/json',
                 ],
             ]);
-            $data = json_decode((string)$resp->getBody(), true);
-            $used = (int)($data['subscription']['character_count'] ?? 0);
-            $limit = (int)($data['subscription']['character_limit'] ?? 0);
-            if ($limit <= 0) {
-                return null;
+
+            $body = (string) $resp->getBody();
+            $data = json_decode($body, true);
+
+            if (!$data) {
+                throw new \RuntimeException("Invalid JSON response: " . $body);
             }
+
+            $used = (int) ($data['subscription']['character_count'] ?? 0);
+            $limit = (int) ($data['subscription']['character_limit'] ?? 0);
+
+            if ($limit <= 0) {
+                throw new \RuntimeException("No character limit found in response: " . $body);
+            }
+
             return max(0, $limit - $used);
         } catch (\Throwable $e) {
+            error_log("getRemainingCredits error: " . $e->getMessage());
             return null;
         }
     }
@@ -86,7 +133,7 @@ final class TTSService
         $allBytes = '';
         foreach ($chunks as $chunk) {
             ini_set('max_execution_time', 300);
-        set_time_limit(300);
+            set_time_limit(300);
             $resp = $this->http->post("v1/text-to-speech/{$voiceId}", [
                 'headers' => [
                     'xi-api-key' => $this->apiKey,
@@ -106,7 +153,7 @@ final class TTSService
                     ],
                 ],
             ]);
-            $allBytes .= (string)$resp->getBody();
+            $allBytes .= (string) $resp->getBody();
         }
 
         @mkdir(dirname($outputFile), 0777, true);
