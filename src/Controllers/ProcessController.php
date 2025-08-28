@@ -43,6 +43,7 @@ final class ProcessController
 
         $storage = getenv('STORAGE_PATH') ?: 'storage';
         $projectId = date('Ymd-His') . '-' . bin2hex(random_bytes(3));
+        // $projectId = "20250827-123944-d9b84e";
         $rootPath = realpath(__DIR__ . '/../../');
         $projectPath = "$rootPath/$storage/projects/$projectId";
 
@@ -107,14 +108,6 @@ final class ProcessController
             $toProcess[] = [$colName, $text, $outFile];
         }
 
-        Response::json([
-            'error' => 'quota_exceeded_predicted',
-            'message' => 'Estimated characters exceed remaining credits',
-            'remaining' => $remaining,
-            'estimated' => $estimate,
-            'hint' => 'Reduce selected columns or upgrade quota',
-        ], 402);
-
         if ($remaining !== null && $estimate > $remaining) {
             Response::json([
                 'error' => 'quota_exceeded_predicted',
@@ -168,13 +161,14 @@ final class ProcessController
             $projectId . '/speech',
             $projectId . '/final-output',
             [
-                'voice_speed' => 0.9,
+                'voice_speed' => 1,
                 'fade_duration' => 3.0,
                 'bell_volume' => 0.6,
                 'pause_before_bell' => 2.0,
                 'pause_after_bell' => 2.0,
             ]
         );
+
 
         $finalFile = $result['voice'] ?? null;
         if (!$finalFile || !is_file($finalFile)) {

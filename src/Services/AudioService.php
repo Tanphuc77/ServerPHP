@@ -26,6 +26,23 @@ final class AudioService
         }
     }
 
+    private function getDuration(string $file): float
+    {
+        $cmd = [
+            'ffprobe',
+            '-v',
+            'error',
+            '-show_entries',
+            'format=duration',
+            '-of',
+            'default=noprint_wrappers=1:nokey=1',
+            $file
+        ];
+        $output = trim(shell_exec(implode(" ", $cmd)));
+        return (float) $output;
+    }
+
+
     public function stitch(string $speechDir, string $outputDir, array $opts): array
     {
         $this->assertBinary('ffmpeg');
@@ -77,18 +94,27 @@ final class AudioService
                 if (!is_file($fileA) || !is_file($fileB))
                     continue;
 
+                $durA = $this->getDuration($fileA);
+                $durB = $this->getDuration($fileB);
+
+                $padDur = ceil(abs($durA - $durB));
+
                 $inputs[] = "-i";
                 $inputs[] = $fileA;
                 $inputs[] = "-i";
                 $inputs[] = $fileB;
 
+                $filters[] = "[$inputIndex]asetrate=44100*{$voiceSpeed},aresample=44100,atempo=1,"
+                    . "pan=mono|c0=c0,apad=pad_dur={$padDur}[a{$idx}]";
 
-                $filters[] = "[$inputIndex]asetrate=44100*{$voiceSpeed},aresample=44100,atempo=1,pan=stereo|c0=c0|c1=0*c0[a{$idx}]";
-                $filters[] = "[" . ($inputIndex + 1) . "]asetrate=44100*{$voiceSpeed},aresample=44100,atempo=1,pan=stereo|c0=0*c0|c1=c0[b{$idx}]";
+                $filters[] = "[" . ($inputIndex + 1) . "]asetrate=44100*{$voiceSpeed},aresample=44100,atempo=1,"
+                    . "pan=mono|c0=c0,apad=pad_dur={$padDur}[b{$idx}]";
 
                 $filters[] = "[a{$idx}][b{$idx}]amerge=inputs=2[track{$idx}]";
+
                 $concatInputs[] = "[track{$idx}]";
                 $inputIndex += 2;
+
             } else {
                 $col = (string) $item;
                 // $src = ($col === '1') ? $intro : (($col === '14') ? $outro : $root_path . "/storage/projects/$speechDir/column_$col.mp3");
